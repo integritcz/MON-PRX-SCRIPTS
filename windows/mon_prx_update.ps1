@@ -2,6 +2,7 @@
   MON-PRX script updater (Windows). Runs daily as a scheduled task (SYSTEM), installed by Install-MON-PRX-Windows-Agent.
   Downloads manifest.json + manifest.sig from the public MON-PRX-SCRIPTS repository, checks the RSA signature with the
   public key built into this script, checks the SHA-256 of every file, and only then replaces this machine's own files.
+  Servers also get the audit policy 'Other Object Access Events' (success) kept on (see the AUDIT block below).
   Only the files of this machine's profile are touched: mon_prx_<profile>.ps1 / .conf and this updater.
   Anything that fails a check is skipped and logged; the old files stay. A run with a skipped file counts as FAILED
   (state not written, exit 1), so Zabbix shows it and the 3-day alert fires if it keeps happening. Log: scripts\mon_prx_update.log
@@ -55,6 +56,21 @@ function Get-Bytes($url) {
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     if (-not (Test-Path $scripts)) { throw "Missing folder $scripts" }
+
+    # Servers only: keep the audit policy "Other Object Access Events" (success) on, so Security events 4698/4699 (scheduled
+    # task created/deleted, with the real user) exist. auditpol /set is idempotent and keeps the failure setting. The GUID is
+    # language independent. The before/after text is compared (not parsed) so it works on any Windows language.
+    # It runs first, so it also works when GitHub is unreachable. A problem here is only logged: it never makes the file update count as failed.
+    if ($Profile -eq 'windows_server') {
+        try {
+            $g = '{0CCE9227-69AE-11D9-BED3-505054503030}'
+            $before = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
+            & auditpol.exe /set /subcategory:$g /success:enable 2>&1 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "auditpol exit code $LASTEXITCODE" }
+            $after = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
+            if ($before -ne $after) { Log 'AUDIT policy Other Object Access Events: success auditing was off, now enabled' }
+        } catch { Log "AUDIT policy check failed (not fatal): $($_.Exception.Message)" }
+    }
 
     $manBytes = Get-Bytes "$BaseUrl/manifest.json"
     $sig = [Convert]::FromBase64String(([Text.Encoding]::ASCII.GetString((Get-Bytes "$BaseUrl/manifest.sig"))).Trim())
