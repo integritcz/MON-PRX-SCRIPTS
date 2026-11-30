@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-11-30 (login history added)
+  Script version: 2026-11-30 (login history, 14 days, failed logins)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -153,18 +153,39 @@ function Get-LoginStatus {
     # Security log, language independent (event data names and SIDs, not texts). Read only.
     # Listed: console (2), unlock (7), remote desktop (10) and cached (11) logins, RDP reconnect/disconnect (4778/4779) and logoffs
     # of the same kinds. Not listed: services (5), batch (4), machine accounts ($), DWM/UMFD and network logons (3, share access
-    # is too noisy on file servers); failed logins (4625) of every type are counted.
+    # is too noisy on file servers). Failed logins (4625) of every type are listed too, grouped per minute, user, type and address.
     $typeName = @{ '2' = 'console'; '7' = 'unlock'; '10' = 'RDP'; '11' = 'cached' }
     $now = Get-Date
+    # History window: 14 days (the Zabbix item keeps it 90 days). The logon types are filtered inside the log query, so the
+    # many network/service logons are never read. 1209600000 ms = 14 days.
     $events = @()
-    try {
-        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4624, 4634, 4647, 4778, 4779; StartTime = $now.AddHours(-24) } -MaxEvents 3000 -ErrorAction Stop)
-    } catch { $events = @() }   # "No events were found" is not an error for us
+    $ms = 1209600000
+    $q1 = "*[System[(EventID=4624 or EventID=4634) and TimeCreated[timeDiff(@SystemTime) <= $ms]] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11']]"
+    $q2 = "*[System[(EventID=4647 or EventID=4778 or EventID=4779) and TimeCreated[timeDiff(@SystemTime) <= $ms]]]"
+    $q3 = "*[System[(EventID=4625) and TimeCreated[timeDiff(@SystemTime) <= $ms]]]"
+    foreach ($q in $q1, $q2, $q3) {
+        try { $events += @(Get-WinEvent -LogName Security -FilterXPath $q -MaxEvents 5000 -ErrorAction Stop) } catch { }   # "No events were found" is not an error for us
+    }
+    $events = @($events | Sort-Object TimeCreated -Descending)
 
-    $seen = @{}; $rows = @(); $rdp = @{}
+    $seen = @{}; $rows = @(); $rdp = @{}; $fail = @{}
+    $failType = @{ '2' = 'console'; '3' = 'network'; '4' = 'batch'; '5' = 'service'; '7' = 'unlock'; '8' = 'network'; '9' = 'new credentials'; '10' = 'RDP'; '11' = 'cached' }
+    $thisMinute = $now.ToString('MM-dd HH:mm')
     foreach ($e in $events) {
         $d = @{}
         foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+        if ($e.Id -eq 4625) {
+            # Failed login: grouped per minute, user, type and address. The minute in progress is not listed yet.
+            $fu = $d['TargetUserName']
+            if (-not $fu -or $fu -eq '-') { continue }
+            $fm = $e.TimeCreated.ToString('MM-dd HH:mm')
+            if ($fm -eq $thisMinute) { continue }
+            $fip = $d['IpAddress']; if ($fip -match '^(-|::1|127\.0\.0\.1)?$') { $fip = '' }
+            $ft = $failType[[string]$d['LogonType']]; if (-not $ft) { $ft = 'type ' + $d['LogonType'] }
+            $fk = "$fm|$fu|$ft|$fip"
+            if ($fail.ContainsKey($fk)) { $fail[$fk].N++ } else { $fail[$fk] = @{ T = [datetime]($e.TimeCreated.Date.AddHours($e.TimeCreated.Hour).AddMinutes($e.TimeCreated.Minute)); U = $fu; Y = $ft; I = $fip; N = 1 } }
+            continue
+        }
         $user = if ($d['TargetUserName']) { $d['TargetUserName'] } else { $d['AccountName'] }
         if (-not $user -or $user -match '\$$|^(DWM|UMFD)-\d+$') { continue }
         if ($d['TargetUserSid'] -match '^S-1-5-(18|19|20|7)$') { continue }
@@ -182,9 +203,13 @@ function Get-LoginStatus {
         $key = "$t|$what|$user|$type|$ip"
         if ($seen.ContainsKey($key)) { continue }   # one logon often writes two identical events
         $seen[$key] = 1
-        if ($e.Id -eq 4624 -and $type -eq 'RDP') { $rdp[$key] = 1 }
-        $rows += ('{0} {1} {2}{3}{4}' -f $t, $what, $user, $(if ($type) { " ($type)" } else { '' }), $(if ($ip) { " from $ip" } else { '' }))
+        if ($e.Id -eq 4624 -and $type -eq 'RDP' -and $e.TimeCreated -ge $now.AddHours(-24)) { $rdp[$key] = 1 }
+        $rows += [pscustomobject]@{ T = $e.TimeCreated; S = ('{0} {1} {2}{3}{4}' -f $t, $what, $user, $(if ($type) { " ($type)" } else { '' }), $(if ($ip) { " from $ip" } else { '' })) }
     }
+    foreach ($v in $fail.Values) {
+        $rows += [pscustomobject]@{ T = $v.T; S = ('{0} failed login {1} ({2}){3}{4}' -f $v.T.ToString('MM-dd HH:mm:ss'), $v.U, $v.Y, $(if ($v.I) { " from $($v.I)" } else { '' }), $(if ($v.N -gt 1) { " x$($v.N)" } else { '' })) }
+    }
+    $rows = @($rows | Sort-Object T -Descending | ForEach-Object { $_.S })
 
     $failed = 0; $top = ''
     try {
@@ -203,7 +228,7 @@ function Get-LoginStatus {
         failed_15m = $failed
         failed_top = $top
         rdp_24h    = $rdp.Count
-        history    = (($rows | Select-Object -First 20) -join "`n")
+        history    = (($rows | Select-Object -First 300) -join "`n")
     }
 }
 

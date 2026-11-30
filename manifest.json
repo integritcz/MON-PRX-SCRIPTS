@@ -26,8 +26,8 @@
     },
     {
       "path": "windows/mon_prx_windows_server.ps1",
-      "sha256": "096a8a175aff488f1bdf76339ea14d8b34d1180be96d014b00969c99bffcaa49"
+      "sha256": "ff03b922ee8b0232d4ce6a48833515c04660799c8974c9c81617ffc2d2e273a4"
     }
   ],
-  "generated": "2026-11-30T12:29:40Z"
+  "generated": "2026-11-30T13:21:32Z"
 }
