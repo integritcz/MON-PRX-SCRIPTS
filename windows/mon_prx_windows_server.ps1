@@ -157,12 +157,12 @@ function Get-LoginStatus {
     $typeName = @{ '2' = 'console'; '7' = 'unlock'; '10' = 'RDP'; '11' = 'cached' }
     $now = Get-Date
     # History window: 14 days (the Zabbix item keeps it 90 days). The logon types are filtered inside the log query, so the
-    # many network/service logons are never read. 1209600000 ms = 14 days.
+    # many network/service logons are never read.
     $events = @()
-    $ms = 1209600000
-    $q1 = "*[System[(EventID=4624 or EventID=4634) and TimeCreated[timeDiff(@SystemTime) <= $ms]] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11']]"
-    $q2 = "*[System[(EventID=4647 or EventID=4778 or EventID=4779) and TimeCreated[timeDiff(@SystemTime) <= $ms]]]"
-    $q3 = "*[System[(EventID=4625) and TimeCreated[timeDiff(@SystemTime) <= $ms]]]"
+    $c = $now.AddDays(-14).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.000Z')
+    $q1 = "*[System[(EventID=4624 or EventID=4634) and TimeCreated[@SystemTime>='$c']] and EventData[Data[@Name='LogonType']='2' or Data[@Name='LogonType']='7' or Data[@Name='LogonType']='10' or Data[@Name='LogonType']='11']]"
+    $q2 = "*[System[(EventID=4647 or EventID=4778 or EventID=4779) and TimeCreated[@SystemTime>='$c']]]"
+    $q3 = "*[System[(EventID=4625) and TimeCreated[@SystemTime>='$c']]]"
     foreach ($q in $q1, $q2, $q3) {
         try { $events += @(Get-WinEvent -LogName Security -FilterXPath $q -MaxEvents 5000 -ErrorAction Stop) } catch { }   # "No events were found" is not an error for us
     }
