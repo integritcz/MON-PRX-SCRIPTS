@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-11-24 (first signed self-update test)
+  Script version: 2026-11-30 (login history added)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -9,9 +9,11 @@
   -Mode tasks   : enabled scheduled tasks outside \Microsoft\ with last result and time since last run
   -Mode time    : w32tm source, synchronised flag, offset to source (or to -Ref host)
   -Mode hyperv  : Hyper-V virtual machines of this host with state (empty list [] when Hyper-V is not installed)
+  -Mode logins  : login history from the Security log (read only): last real logins/logoffs as text, failed logins in the
+                  last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -147,9 +149,68 @@ function Get-HyperVStatus {
     , $list
 }
 
+function Get-LoginStatus {
+    # Security log, language independent (event data names and SIDs, not texts). Read only.
+    # Listed: console (2), unlock (7), remote desktop (10) and cached (11) logins, RDP reconnect/disconnect (4778/4779) and logoffs
+    # of the same kinds. Not listed: services (5), batch (4), machine accounts ($), DWM/UMFD and network logons (3, share access
+    # is too noisy on file servers); failed logins (4625) of every type are counted.
+    $typeName = @{ '2' = 'console'; '7' = 'unlock'; '10' = 'RDP'; '11' = 'cached' }
+    $now = Get-Date
+    $events = @()
+    try {
+        $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4624, 4634, 4647, 4778, 4779; StartTime = $now.AddHours(-24) } -MaxEvents 3000 -ErrorAction Stop)
+    } catch { $events = @() }   # "No events were found" is not an error for us
+
+    $seen = @{}; $rows = @(); $rdp = @{}
+    foreach ($e in $events) {
+        $d = @{}
+        foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+        $user = if ($d['TargetUserName']) { $d['TargetUserName'] } else { $d['AccountName'] }
+        if (-not $user -or $user -match '\$$|^(DWM|UMFD)-\d+$') { continue }
+        if ($d['TargetUserSid'] -match '^S-1-5-(18|19|20|7)$') { continue }
+        $ip = if ($d['IpAddress']) { $d['IpAddress'] } else { $d['ClientAddress'] }
+        if ($ip -match '^(-|::1|127\.0\.0\.1)?$') { $ip = '' }
+        switch ($e.Id) {
+            4624 { $type = $typeName[[string]$d['LogonType']]; $what = 'login' }
+            4634 { $type = $typeName[[string]$d['LogonType']]; $what = 'logoff' }
+            4647 { $type = ''; $what = 'logoff (user)' }
+            4778 { $type = 'RDP'; $what = 'reconnect' }
+            4779 { $type = 'RDP'; $what = 'disconnect' }
+        }
+        if ($e.Id -in 4624, 4634 -and -not $type) { continue }
+        $t = $e.TimeCreated.ToString('MM-dd HH:mm:ss')
+        $key = "$t|$what|$user|$type|$ip"
+        if ($seen.ContainsKey($key)) { continue }   # one logon often writes two identical events
+        $seen[$key] = 1
+        if ($e.Id -eq 4624 -and $type -eq 'RDP') { $rdp[$key] = 1 }
+        $rows += ('{0} {1} {2}{3}{4}' -f $t, $what, $user, $(if ($type) { " ($type)" } else { '' }), $(if ($ip) { " from $ip" } else { '' }))
+    }
+
+    $failed = 0; $top = ''
+    try {
+        $f = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = $now.AddMinutes(-15) } -ErrorAction Stop)
+        $failed = $f.Count
+        $ips = @{}
+        foreach ($e in $f) {
+            foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) {
+                if ($x.Name -eq 'IpAddress' -and $x.'#text' -and $x.'#text' -ne '-') { $ips[$x.'#text'] = 1 + [int]$ips[$x.'#text'] }
+            }
+        }
+        if ($ips.Count -gt 0) { $b = $ips.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1; $top = "$($b.Key) ($($b.Value))" }
+    } catch { }
+
+    [ordered]@{
+        failed_15m = $failed
+        failed_top = $top
+        rdp_24h    = $rdp.Count
+        history    = (($rows | Select-Object -First 20) -join "`n")
+    }
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
     'time'    { Out-Json (Get-TimeStatus $Ref) }
     'hyperv'  { Out-Json (Get-HyperVStatus) }
+    'logins'  { Out-Json (Get-LoginStatus) }
 }
