@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02 (Windows Server Backup status)
+  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -139,11 +139,23 @@ function Get-HyperVStatus {
         $vms = @()
     }
     foreach ($v in $vms) {
+        # Checkpoints (snapshots) of this VM: count and age of the oldest one in days (-1 = none).
+        $cnt = 0; $oldest = -1
+        try {
+            $snaps = @(Get-CimAssociatedInstance -InputObject $v -Association Msvm_SnapshotOfVirtualSystem -ErrorAction Stop)
+            $cnt = $snaps.Count
+            $times = @($snaps | Where-Object { $_.CreationTime } | ForEach-Object { $_.CreationTime })
+            if ($times.Count -gt 0) {
+                $oldest = [math]::Round(((Get-Date) - ($times | Sort-Object | Select-Object -First 1)).TotalDays, 1)
+            }
+        } catch { }
         $list += [ordered]@{
-            key    = [string]$v.Name
-            name   = [string]$v.ElementName
-            state  = [int]$v.EnabledState
-            health = [int]$v.HealthState
+            key         = [string]$v.Name
+            name        = [string]$v.ElementName
+            state       = [int]$v.EnabledState
+            health      = [int]$v.HealthState
+            checkpoints = $cnt
+            oldest_days = $oldest
         }
     }
     , $list
