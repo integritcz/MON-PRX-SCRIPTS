@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall)
+  Script version: 2026-12-02c (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -11,9 +11,11 @@
   -Mode hyperv  : Hyper-V virtual machines of this host with state (empty list [] when Hyper-V is not installed)
   -Mode logins  : login history from the Security log (read only): last real logins/logoffs as text, failed logins in the
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
+  -Mode ad      : domain controller only (read-only): state of the GPO list (count, newest change) and of the logon script
+                  (NETLOGON files with hash, script settings inside GPOs, accounts with a logon script). Empty on other servers.
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security', 'ad')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -353,6 +355,78 @@ function Get-SecurityStatus {
     $r
 }
 
+function Get-AdStatus {
+    # Domain controller only (DomainRole 4 or 5). Read-only: LDAP reads and the NETLOGON/SYSVOL files.
+    # A part that cannot be read is left out of the output (the item then keeps no new value) so a read problem never looks like a change.
+    $r = [ordered]@{ is_dc = 0; error = '' }
+    try {
+        $role = [int](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).DomainRole
+        if ($role -lt 4) { return $r }
+        $r.is_dc = 1
+        $dn = [string]@(([adsi]'LDAP://RootDSE').Properties['defaultNamingContext'])[0]
+    } catch {
+        $r.error = $_.Exception.Message
+        return $r
+    }
+    # GPO list: group policy containers in AD (name, last change, version).
+    try {
+        $s = New-Object DirectoryServices.DirectorySearcher([adsi]"LDAP://CN=Policies,CN=System,$dn")
+        $s.Filter = '(objectClass=groupPolicyContainer)'
+        $s.PageSize = 500
+        [void]$s.PropertiesToLoad.AddRange(@('displayname', 'whenchanged', 'versionnumber'))
+        $found = $s.FindAll()
+        $gpos = @($found | ForEach-Object {
+            [pscustomobject]@{ Name = [string]@($_.Properties['displayname'])[0]; When = [datetime]@($_.Properties['whenchanged'])[0]; Ver = @($_.Properties['versionnumber'])[0] }
+        })
+        $found.Dispose()
+        $newest = $gpos | Sort-Object When, Name | Select-Object -Last 1
+        if ($newest) {
+            $r.gpo_state = '{0} GPOs; last changed: {1} (version {2}) at {3} UTC' -f $gpos.Count, $newest.Name, $newest.Ver, $newest.When.ToString('yyyy-MM-dd HH:mm')
+        }
+    } catch { $r.error += ' GPO: ' + $_.Exception.Message }
+    # Logon script: NETLOGON files, script settings inside GPOs, accounts that have a logon script.
+    try {
+        $parts = @()
+        $root = '\\localhost\NETLOGON'
+        $files = @(Get-ChildItem $root -Recurse -File -ErrorAction Stop | Sort-Object FullName)
+        $fl = @($files | ForEach-Object { '{0} {1} B {2} sha256 {3}' -f $_.FullName.Substring($root.Length + 1), $_.Length, $_.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.Substring(0, 12) })
+        $parts += 'NETLOGON: ' + $(if ($fl.Count) { $fl -join '; ' } else { 'empty' })
+        $dom = Get-ChildItem '\\localhost\SYSVOL' -Directory -ErrorAction Stop | Select-Object -First 1
+        $ini = @(Get-ChildItem "\\localhost\SYSVOL\$($dom.Name)\Policies" -Recurse -Include scripts.ini, psscripts.ini -Force -ErrorAction Stop | Sort-Object FullName)
+        $il = @($ini | ForEach-Object { '{0}\{1} sha256 {2}' -f $_.Directory.Parent.Parent.Name, $_.Name, (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.Substring(0, 12) })
+        $parts += 'GPO scripts: ' + $(if ($il.Count) { $il -join '; ' } else { 'none' })
+        $u = New-Object DirectoryServices.DirectorySearcher([adsi]"LDAP://$dn")
+        $u.Filter = '(&(objectCategory=person)(objectClass=user)(scriptPath=*))'
+        $u.PageSize = 500
+        [void]$u.PropertiesToLoad.Add('scriptpath')
+        $ufound = $u.FindAll()
+        $paths = @($ufound | ForEach-Object { [string]@($_.Properties['scriptpath'])[0] })
+        $ufound.Dispose()
+        $grp = @($paths | Group-Object | Sort-Object Name | ForEach-Object { '{0} x{1}' -f $_.Name, $_.Count })
+        $parts += 'accounts with a logon script: ' + $paths.Count + $(if ($grp.Count) { ' (' + ($grp -join ', ') + ')' } else { '' })
+        $r.logon_state = $parts -join '; '
+    } catch { $r.error += ' Logon script: ' + $_.Exception.Message }
+    # Diagnostics for the GPO audit alert (read-only): which servers are domain controllers, who is the PDC emulator,
+    # whether the audit rule exists on the Policies container, and how many GPO change events the Security log holds.
+    try {
+        $d = [System.DirectoryServices.ActiveDirectory.Domain]::GetCurrentDomain()
+        $dcs = @($d.DomainControllers | ForEach-Object { $_.Name }) -join ', '
+        $p = @()
+        $p += 'DCs: ' + $dcs + '; PDC emulator: ' + $d.PdcRoleOwner.Name
+        try {
+            $pol = [adsi]"LDAP://CN=Policies,CN=System,$dn"
+            $pol.psbase.Options.SecurityMasks = [DirectoryServices.SecurityMasks]::Sacl
+            $aud = @($pol.psbase.ObjectSecurity.GetAuditRules($true, $true, [System.Security.Principal.NTAccount]) | ForEach-Object { '{0} {1} {2}' -f $_.IdentityReference, $_.AuditFlags, $_.ActiveDirectoryRights })
+            $p += 'audit rules on Policies container: ' + $(if ($aud.Count) { $aud -join ' | ' } else { 'none' })
+        } catch { $p += 'audit rules on Policies container: not readable (' + $_.Exception.Message + ')' }
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5136, 5137, 5141 } -MaxEvents 1000 -ErrorAction SilentlyContinue)
+        $p += 'GPO change events in Security log: ' + $ev.Count + $(if ($ev.Count) { ' (newest ' + $ev[0].TimeCreated.ToString('yyyy-MM-dd HH:mm') + ')' } else { '' })
+        $r.diag = $p -join '; '
+    } catch { $r.error += ' Diag: ' + $_.Exception.Message }
+    $r.error = $r.error.Trim()
+    $r
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
@@ -362,4 +436,5 @@ switch ($Mode) {
     'backup'  { Out-Json (Get-BackupStatus) }
     'shadow'  { Out-Json (Get-ShadowStatus) }
     'security' { Out-Json (Get-SecurityStatus) }
+    'ad'      { Out-Json (Get-AdStatus) }
 }

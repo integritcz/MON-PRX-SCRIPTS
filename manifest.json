@@ -10,7 +10,7 @@
     },
     {
       "path": "windows/mon_prx_update.ps1",
-      "sha256": "19da7d4f6769598622c50457d9549f761dd7d9c0a679f7fe15dca94724cd0ed2"
+      "sha256": "16a702d349bb16a1fc081d008631d9107965ffbc490a384d40df4b84bb711587"
     },
     {
       "path": "windows/mon_prx_windows.conf",
@@ -22,12 +22,12 @@
     },
     {
       "path": "windows/mon_prx_windows_server.conf",
-      "sha256": "673500da42ba84381cf2b10feabfa78095e422a0dec4eb383ae8032949b9a3f8"
+      "sha256": "5b06985e9e1e80a80f9b138754aff159a8bf90df9ff3f630866a1032f74e5d41"
     },
     {
       "path": "windows/mon_prx_windows_server.ps1",
-      "sha256": "9d4b3a1bd7a85863ad64950df94bf65501b6f436c7db6b591a6b23444aba19f1"
+      "sha256": "4310f8bde22b8862dc11196c1f568e7e7b9b29d5c8672fe8b85f11481edc854c"
     }
   ],
-  "generated": "2026-12-02T13:28:18Z"
+  "generated": "2026-12-02T14:05:17Z"
 }

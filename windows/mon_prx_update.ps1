@@ -70,6 +70,18 @@ try {
             $after = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
             if ($before -ne $after) { Log 'AUDIT policy Other Object Access Events: success auditing was off, now enabled' }
         } catch { Log "AUDIT policy check failed (not fatal): $($_.Exception.Message)" }
+        # Domain controllers only: also keep "Directory Service Changes" (success) on, so Security events 5136/5137/5141 (a directory
+        # object such as a GPO was changed/created/deleted, with the real user) exist. Not on by default. Same method as above.
+        try {
+            if ([int](Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop).DomainRole -ge 4) {
+                $g = '{0CCE923C-69AE-11D9-BED3-505054503030}'
+                $before = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
+                & auditpol.exe /set /subcategory:$g /success:enable 2>&1 | Out-Null
+                if ($LASTEXITCODE -ne 0) { throw "auditpol exit code $LASTEXITCODE" }
+                $after = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
+                if ($before -ne $after) { Log 'AUDIT policy Directory Service Changes (domain controller): success auditing was off, now enabled' }
+            }
+        } catch { Log "AUDIT policy Directory Service Changes check failed (not fatal): $($_.Exception.Message)" }
     }
 
     $manBytes = Get-Bytes "$BaseUrl/manifest.json"
