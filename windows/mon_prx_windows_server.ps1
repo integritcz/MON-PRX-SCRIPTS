@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02c (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-02d (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -334,9 +334,6 @@ function Get-SecurityStatus {
         }
         $mp = $null
         try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
-        if ($mp) {
-            $r.signature_age_days = [int]$mp.AntivirusSignatureAge
-        }
         if ($found.Count -gt 0) {
             $r.av_product = (($found | Select-Object -Unique) -join ', ')
             $r.av_running = [int]$running
@@ -344,8 +341,9 @@ function Get-SecurityStatus {
             $r.av_product = 'Microsoft Defender'
             $r.realtime = [int][bool]$mp.RealTimeProtectionEnabled
             $r.av_running = $r.realtime
+            # 65535 = Defender reports no signature age (never updated): not a real age
+            if ([int]$mp.AntivirusSignatureAge -lt 65535) { $r.signature_age_days = [int]$mp.AntivirusSignatureAge }
         }
-        if ($found.Count -gt 0) { $r.signature_age_days = -1 }
         $fw = @(Get-NetFirewallProfile -ErrorAction Stop)
         $r.firewall_off = @($fw | Where-Object { -not $_.Enabled }).Count
         $r.firewall = (($fw | ForEach-Object { '{0} {1}' -f $_.Name, $(if ($_.Enabled) { 'on' } else { 'OFF' }) }) -join ', ')
