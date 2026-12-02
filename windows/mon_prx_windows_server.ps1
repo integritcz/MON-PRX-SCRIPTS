@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02d (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-02e (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -419,7 +419,12 @@ function Get-AdStatus {
         } catch { $p += 'audit rules on Policies container: not readable (' + $_.Exception.Message + ')' }
         $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5136, 5137, 5141 } -MaxEvents 1000 -ErrorAction SilentlyContinue)
         $p += 'GPO change events in Security log: ' + $ev.Count + $(if ($ev.Count) { ' (newest ' + $ev[0].TimeCreated.ToString('yyyy-MM-dd HH:mm') + ')' } else { '' })
-        $r.diag = $p -join '; '
+        # Newest example of each event kind (text shortened), to see the real message layout of this server.
+        foreach ($id in 5137, 5141, 5136) {
+            $e = $ev | Where-Object { $_.Id -eq $id } | Select-Object -First 1
+            if ($e) { $m = ($e.Message -replace '\s+', ' '); $p += 'example ' + $id + ' (' + $e.TimeCreated.ToString('yyyy-MM-dd HH:mm') + '): ' + $m.Substring(0, [Math]::Min(700, $m.Length)) }
+        }
+        $r.diag = $p -join ' || '
     } catch { $r.error += ' Diag: ' + $_.Exception.Message }
     $r.error = $r.error.Trim()
     $r
