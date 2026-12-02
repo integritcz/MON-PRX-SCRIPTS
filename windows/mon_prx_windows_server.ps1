@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints, shadow copies)
+  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -13,7 +13,7 @@
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -310,6 +310,49 @@ function Get-ShadowStatus {
     $r
 }
 
+function Get-SecurityStatus {
+    # Antivirus (Microsoft Defender proven; other products by running service only) and Windows Firewall profiles.
+    $r = [ordered]@{ av_product = 'none'; av_running = 0; realtime = -1; signature_age_days = -1; firewall_off = 0; firewall = ''; error = '' }
+    try {
+        # Third-party antivirus: detected by its service name.
+        $products = [ordered]@{
+            'ekrn' = 'ESET'; 'SophosMcsAgent' = 'Sophos'; 'SAVService' = 'Sophos'; 'avp' = 'Kaspersky'
+            'masvc' = 'McAfee'; 'mfemms' = 'McAfee'; 'SepMasterService' = 'Symantec'; 'CSFalconService' = 'CrowdStrike'
+            'SentinelAgent' = 'SentinelOne'; 'TmListen' = 'Trend Micro'; 'EPSecurityService' = 'Bitdefender'
+            'AvastSvc' = 'Avast'; 'MBAMService' = 'Malwarebytes'
+        }
+        $found = @()
+        $running = $false
+        foreach ($k in $products.Keys) {
+            $svc = Get-Service -Name $k -ErrorAction SilentlyContinue
+            if ($svc) {
+                $found += $products[$k]
+                if ($svc.Status -eq 'Running') { $running = $true }
+            }
+        }
+        $mp = $null
+        try { $mp = Get-MpComputerStatus -ErrorAction Stop } catch { }
+        if ($mp) {
+            $r.signature_age_days = [int]$mp.AntivirusSignatureAge
+        }
+        if ($found.Count -gt 0) {
+            $r.av_product = (($found | Select-Object -Unique) -join ', ')
+            $r.av_running = [int]$running
+        } elseif ($mp -and $mp.AMServiceEnabled -and $mp.AntivirusEnabled) {
+            $r.av_product = 'Microsoft Defender'
+            $r.realtime = [int][bool]$mp.RealTimeProtectionEnabled
+            $r.av_running = $r.realtime
+        }
+        if ($found.Count -gt 0) { $r.signature_age_days = -1 }
+        $fw = @(Get-NetFirewallProfile -ErrorAction Stop)
+        $r.firewall_off = @($fw | Where-Object { -not $_.Enabled }).Count
+        $r.firewall = (($fw | ForEach-Object { '{0} {1}' -f $_.Name, $(if ($_.Enabled) { 'on' } else { 'OFF' }) }) -join ', ')
+    } catch {
+        $r.error = $_.Exception.Message
+    }
+    $r
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
@@ -318,4 +361,5 @@ switch ($Mode) {
     'logins'  { Out-Json (Get-LoginStatus) }
     'backup'  { Out-Json (Get-BackupStatus) }
     'shadow'  { Out-Json (Get-ShadowStatus) }
+    'security' { Out-Json (Get-SecurityStatus) }
 }
