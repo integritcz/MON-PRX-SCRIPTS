@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints)
+  Script version: 2026-12-02 (Windows Server Backup status, Hyper-V checkpoints, shadow copies)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -13,7 +13,7 @@
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -277,6 +277,39 @@ function Get-BackupStatus {
     $r
 }
 
+function Get-ShadowStatus {
+    # Shadow copies (VSS): number, age of the newest one in hours (-1 = none), highest use of a shadow storage in percent.
+    $r = [ordered]@{ count = 0; newest_hours = -1; used_pct_max = 0; details = ''; error = '' }
+    try {
+        $copies = @(Get-CimInstance -ClassName Win32_ShadowCopy -ErrorAction Stop)
+        $r.count = $copies.Count
+        $times = @($copies | Where-Object { $_.InstallDate } | ForEach-Object { $_.InstallDate })
+        if ($times.Count -gt 0) {
+            $r.newest_hours = [math]::Round(((Get-Date) - ($times | Sort-Object -Descending | Select-Object -First 1)).TotalHours, 1)
+        }
+        $letters = @{}
+        Get-CimInstance -ClassName Win32_Volume -ErrorAction SilentlyContinue | ForEach-Object { $letters[$_.DeviceID] = $_.DriveLetter }
+        $lines = @()
+        foreach ($st in @(Get-CimInstance -ClassName Win32_ShadowStorage -ErrorAction Stop)) {
+            $id = [string]$st.Volume.DeviceID
+            $vol = if ($letters[$id]) { $letters[$id] } else { $id }
+            $n = @($copies | Where-Object { $_.VolumeName -eq $id }).Count
+            $used = [double]$st.UsedSpace
+            $max = [double]$st.MaxSpace
+            $pct = -1
+            if ($max -gt 0 -and $max -lt 1e15) {
+                $pct = [math]::Round(100 * $used / $max, 1)
+                if ($pct -gt $r.used_pct_max) { $r.used_pct_max = $pct }
+            }
+            $lines += ('{0} {1} copies, storage {2} GB of {3} GB' -f $vol, $n, [math]::Round($used / 1GB, 2), $(if ($max -lt 1e15) { [math]::Round($max / 1GB, 2) } else { 'unlimited' }))
+        }
+        $r.details = ($lines -join '; ')
+    } catch {
+        $r.error = $_.Exception.Message
+    }
+    $r
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
@@ -284,4 +317,5 @@ switch ($Mode) {
     'hyperv'  { Out-Json (Get-HyperVStatus) }
     'logins'  { Out-Json (Get-LoginStatus) }
     'backup'  { Out-Json (Get-BackupStatus) }
+    'shadow'  { Out-Json (Get-ShadowStatus) }
 }

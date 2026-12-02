@@ -22,12 +22,12 @@
     },
     {
       "path": "windows/mon_prx_windows_server.conf",
-      "sha256": "a87678ff0463fc6373a8e65f4402a2fa9b762d2eedada6922494b32512243bc9"
+      "sha256": "792b9c076dbece18be31bfa8b0c16822e331535d1561049ded40b4b52c44697f"
     },
     {
       "path": "windows/mon_prx_windows_server.ps1",
-      "sha256": "f75c0d8627dc27e82831ae58ef45741de504704893bc216d770912f9eeda6754"
+      "sha256": "c620646b6b5fd0e5e1fffdbbaba370f7f627e7811374a47d41130e8bdcab39b0"
     }
   ],
-  "generated": "2026-12-02T10:17:30Z"
+  "generated": "2026-12-02T10:29:13Z"
 }
