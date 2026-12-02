@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-11-30 (login history, 14 days, failed logins)
+  Script version: 2026-12-02 (Windows Server Backup status)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -13,7 +13,7 @@
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -232,10 +232,44 @@ function Get-LoginStatus {
     }
 }
 
+function Get-BackupStatus {
+    # Windows Server Backup: age of the last successful backup, last result, schedule.
+    $r = [ordered]@{
+        installed = 0; active = 0; scheduled = 0; hours_since_success = -1
+        last_result = ''; last_target = ''; versions = 0; error = ''
+    }
+    try {
+        if (-not (Get-Service -Name wbengine -ErrorAction SilentlyContinue) -or -not (Get-Command Get-WBSummary -ErrorAction SilentlyContinue)) {
+            return $r
+        }
+        $r.installed = 1
+        $sum = Get-WBSummary -ErrorAction Stop
+        if ($sum) {
+            $last = $sum.LastSuccessfulBackupTime
+            if ($last -and $last.Year -gt 2000) {
+                $r.hours_since_success = [math]::Round(((Get-Date) - $last).TotalHours, 1)
+            }
+            $r.last_result = ('0x{0:X8}' -f [uint32]$sum.LastBackupResultHR)
+            $r.last_target = [string]$sum.LastBackupTarget
+            $r.versions    = [int]$sum.NumberOfVersions
+            if ($sum.NextBackupTime -and $sum.NextBackupTime.Year -gt 2000) { $r.scheduled = 1 }
+        }
+        if ($r.scheduled -eq 0) {
+            $pol = Get-WBPolicy -ErrorAction SilentlyContinue
+            if ($pol -and $pol.Schedule -and @($pol.Schedule).Count -gt 0) { $r.scheduled = 1 }
+        }
+        if ($r.hours_since_success -ge 0 -or $r.scheduled -eq 1) { $r.active = 1 }
+    } catch {
+        $r.error = $_.Exception.Message
+    }
+    $r
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
     'time'    { Out-Json (Get-TimeStatus $Ref) }
     'hyperv'  { Out-Json (Get-HyperVStatus) }
     'logins'  { Out-Json (Get-LoginStatus) }
+    'backup'  { Out-Json (Get-BackupStatus) }
 }
