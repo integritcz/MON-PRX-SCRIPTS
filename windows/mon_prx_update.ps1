@@ -2,7 +2,8 @@
   MON-PRX script updater (Windows). Runs daily as a scheduled task (SYSTEM), installed by Install-MON-PRX-Windows-Agent.
   Downloads manifest.json + manifest.sig from the public MON-PRX-SCRIPTS repository, checks the RSA signature with the
   public key built into this script, checks the SHA-256 of every file, and only then replaces this machine's own files.
-  Servers also get the audit policy 'Other Object Access Events' (success) kept on (see the AUDIT block below).
+  Servers also get the audit policy 'Other Object Access Events' (success) and the Task Scheduler operational log kept on
+  (see the AUDIT block below).
   Only the files of this machine's profile are touched: mon_prx_<profile>.ps1 / .conf and this updater.
   Anything that fails a check is skipped and logged; the old files stay. A run with a skipped file counts as FAILED
   (state not written, exit 1), so Zabbix shows it and the 3-day alert fires if it keeps happening. Log: scripts\mon_prx_update.log
@@ -70,6 +71,13 @@ try {
             $after = (& auditpol.exe /get /subcategory:$g /r 2>&1 | Out-String).Trim()
             if ($before -ne $after) { Log 'AUDIT policy Other Object Access Events: success auditing was off, now enabled' }
         } catch { Log "AUDIT policy check failed (not fatal): $($_.Exception.Message)" }
+        # Keep the Task Scheduler operational log on (events 106/141: task registered/deleted). It is the second source for
+        # the scheduled task alerts. Tested on SRV-FG-HV.
+        try {
+            $tl = New-Object System.Diagnostics.Eventing.Reader.EventLogConfiguration 'Microsoft-Windows-TaskScheduler/Operational'
+            if (-not $tl.IsEnabled) { $tl.IsEnabled = $true; $tl.SaveChanges(); Log 'Task Scheduler operational log was off, now enabled' }
+            $tl.Dispose()
+        } catch { Log "Task Scheduler log check failed (not fatal): $($_.Exception.Message)" }
         # Domain controllers only: also keep "Directory Service Changes" (success) on, so Security events 5136/5137/5141 (a directory
         # object such as a GPO was changed/created/deleted, with the real user) exist. Not on by default. Same method as above.
         try {

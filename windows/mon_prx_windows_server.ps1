@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-02e (Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-07 (scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -11,11 +11,13 @@
   -Mode hyperv  : Hyper-V virtual machines of this host with state (empty list [] when Hyper-V is not installed)
   -Mode logins  : login history from the Security log (read only): last real logins/logoffs as text, failed logins in the
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
+  -Mode audit   : is the scheduled task auditing on (Security events 4698/4699) and is the Task Scheduler log on (106/141);
+                  1 = on, 0 = off, -1 = could not be read
   -Mode ad      : domain controller only (read-only): state of the GPO list (count, newest change) and of the logon script
                   (NETLOGON files with hash, script settings inside GPOs, accounts with a logon script). Empty on other servers.
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security', 'ad')][string]$Mode,
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security', 'ad', 'audit')][string]$Mode,
     [string]$Ref = ''
 )
 
@@ -430,6 +432,26 @@ function Get-AdStatus {
     $r
 }
 
+function Get-AuditStatus {
+    $audit = -1
+    $taskLog = -1
+    # auditpol /backup is language independent: the line is found by the subcategory GUID and the last column is the number
+    # (0 = no auditing, 1 = success, 2 = failure, 3 = both). Tested on SRV-FG-HV with auditing switched off and on.
+    $f = Join-Path $env:TEMP "mon-prx-audit-$PID.csv"
+    try {
+        & auditpol.exe /backup "/file:$f" | Out-Null
+        $line = Get-Content $f | Where-Object { $_ -like '*{0CCE9227-69AE-11D9-BED3-505054503030}*' } | Select-Object -First 1
+        if ($line) { $audit = [int](([int]($line.Split(',')[-1]) -band 1) -eq 1) }
+    } catch { }
+    finally { Remove-Item $f -Force -ErrorAction SilentlyContinue }
+    try {
+        $cfg = New-Object System.Diagnostics.Eventing.Reader.EventLogConfiguration 'Microsoft-Windows-TaskScheduler/Operational'
+        $taskLog = [int]$cfg.IsEnabled
+        $cfg.Dispose()
+    } catch { }
+    [pscustomobject]@{ task_audit = $audit; task_log = $taskLog }
+}
+
 switch ($Mode) {
     'updates' { Out-Json (Get-UpdateStatus) }
     'tasks'   { Out-Json (Get-TaskStatus) }
@@ -440,4 +462,5 @@ switch ($Mode) {
     'shadow'  { Out-Json (Get-ShadowStatus) }
     'security' { Out-Json (Get-SecurityStatus) }
     'ad'      { Out-Json (Get-AdStatus) }
+    'audit'   { Out-Json (Get-AuditStatus) }
 }
