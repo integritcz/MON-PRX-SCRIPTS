@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-09 (failed-login count ignores the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-09 (failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -165,6 +165,13 @@ function Get-HyperVStatus {
     , $list
 }
 
+function Test-SelfKnock($d) {
+    # The server knocking on itself: the Remote Desktop Connection Broker (tssdis.exe) tries NTLM network logons as the server's own
+    # name from ::1 on every user login, "user name does not exist" (0xc000006d / 0xc0000064); the Kerberos logon right after succeeds.
+    # Proven on SRV-RDH-V01-BRN, 9 Dec 2026. Only this exact pattern; it is neither counted nor listed (raw events stay in the Security log).
+    return ($d['TargetUserName'] -ieq $env:COMPUTERNAME -and $d['LogonType'] -eq '3' -and $d['AuthenticationPackageName'] -eq 'NTLM' -and $d['IpAddress'] -eq '::1' -and $d['Status'] -eq '0xc000006d' -and $d['SubStatus'] -eq '0xc0000064')
+}
+
 function Get-LoginStatus {
     # Security log, language independent (event data names and SIDs, not texts). Read only.
     # Listed: console (2), unlock (7), remote desktop (10) and cached (11) logins, RDP reconnect/disconnect (4778/4779) and logoffs
@@ -192,6 +199,7 @@ function Get-LoginStatus {
         foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
         if ($e.Id -eq 4625) {
             # Failed login: grouped per minute, user, type and address. The minute in progress is not listed yet.
+            if (Test-SelfKnock $d) { continue }
             $fu = $d['TargetUserName']
             if (-not $fu -or $fu -eq '-') { continue }
             $fm = $e.TimeCreated.ToString('MM-dd HH:mm')
@@ -234,11 +242,7 @@ function Get-LoginStatus {
         foreach ($e in $f) {
             $d = @{}
             foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
-            # Not counted: the server knocking on itself. The Remote Desktop Connection Broker (tssdis.exe) tries NTLM network logons
-            # as the server's own name from ::1 on every user login, "user name does not exist" (0xc000006d / 0xc0000064), and the
-            # Kerberos logon right after succeeds. Proven on SRV-RDH-V01-BRN, 9 Dec 2026. Only this exact pattern is skipped; the
-            # failures stay listed in the login history above.
-            if ($d['TargetUserName'] -ieq $env:COMPUTERNAME -and $d['LogonType'] -eq '3' -and $d['AuthenticationPackageName'] -eq 'NTLM' -and $d['IpAddress'] -eq '::1' -and $d['Status'] -eq '0xc000006d' -and $d['SubStatus'] -eq '0xc0000064') { continue }
+            if (Test-SelfKnock $d) { continue }
             $failed++
             if ($d['IpAddress'] -and $d['IpAddress'] -ne '-') { $ips[$d['IpAddress']] = 1 + [int]$ips[$d['IpAddress']] }
         }
