@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-07 (scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-09 (failed-login count ignores the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -230,12 +230,17 @@ function Get-LoginStatus {
     $failed = 0; $top = ''
     try {
         $f = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 4625; StartTime = $now.AddMinutes(-15) } -ErrorAction Stop)
-        $failed = $f.Count
         $ips = @{}
         foreach ($e in $f) {
-            foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) {
-                if ($x.Name -eq 'IpAddress' -and $x.'#text' -and $x.'#text' -ne '-') { $ips[$x.'#text'] = 1 + [int]$ips[$x.'#text'] }
-            }
+            $d = @{}
+            foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+            # Not counted: the server knocking on itself. The Remote Desktop Connection Broker (tssdis.exe) tries NTLM network logons
+            # as the server's own name from ::1 on every user login, "user name does not exist" (0xc000006d / 0xc0000064), and the
+            # Kerberos logon right after succeeds. Proven on SRV-RDH-V01-BRN, 9 Dec 2026. Only this exact pattern is skipped; the
+            # failures stay listed in the login history above.
+            if ($d['TargetUserName'] -ieq $env:COMPUTERNAME -and $d['LogonType'] -eq '3' -and $d['AuthenticationPackageName'] -eq 'NTLM' -and $d['IpAddress'] -eq '::1' -and $d['Status'] -eq '0xc000006d' -and $d['SubStatus'] -eq '0xc0000064') { continue }
+            $failed++
+            if ($d['IpAddress'] -and $d['IpAddress'] -ne '-') { $ips[$d['IpAddress']] = 1 + [int]$ips[$d['IpAddress']] }
         }
         if ($ips.Count -gt 0) { $b = $ips.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 1; $top = "$($b.Key) ($($b.Value))" }
     } catch { }
