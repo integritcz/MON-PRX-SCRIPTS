@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-15 (new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-15 (Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -335,7 +335,7 @@ function Get-SecurityStatus {
     try {
         # Third-party antivirus: detected by its service name.
         $products = [ordered]@{
-            'ekrn' = 'ESET'; 'SophosMcsAgent' = 'Sophos'; 'SAVService' = 'Sophos'; 'avp' = 'Kaspersky'
+            'ekrn' = 'ESET'; 'SophosMcsAgent' = 'Sophos'; 'SAVService' = 'Sophos'; 'avp' = 'Kaspersky'; 'AVP.*' = 'Kaspersky'
             'masvc' = 'McAfee'; 'mfemms' = 'McAfee'; 'SepMasterService' = 'Symantec'; 'CSFalconService' = 'CrowdStrike'
             'SentinelAgent' = 'SentinelOne'; 'TmListen' = 'Trend Micro'; 'EPSecurityService' = 'Bitdefender'
             'AvastSvc' = 'Avast'; 'MBAMService' = 'Malwarebytes'

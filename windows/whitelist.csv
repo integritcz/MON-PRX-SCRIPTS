@@ -12,3 +12,6 @@
 "service","*GoogleUpdater*","","Google LLC","all","Google Updater services (name contains version, display name is localised)","2026-12-15","claude-draft"
 "task","\Mozilla\Firefox Default Browser Agent *","","Mozilla Corporation","all","Firefox default browser agent (name has an install hash)","2026-12-15","claude-draft"
 "task","\Mozilla\Firefox Background Update*","","Mozilla Corporation","all","Firefox background updater (name has install hash and user SID)","2026-12-15","claude-draft"
+"service","*.KES-*","","","all","Kaspersky Endpoint Security services and drivers (name ends with .KES-<version>; driver files cannot be signature-checked)","2026-12-15","claude"
+"service","Kaspersky *","","","all","Kaspersky Endpoint Security services and filters (name starts with Kaspersky)","2026-12-15","claude"
+"task","\Microsoft\Windows\Windows Defender\*","","","all","Windows Defender scheduled tasks (removed when Kaspersky takes over, back after it is removed)","2026-12-15","claude"
