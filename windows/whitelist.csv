@@ -7,3 +7,8 @@
 "service","KslD","system32\drivers\wd\KslD.sys","Microsoft Windows","all","Microsoft Defender driver","2026-12-15","claude-draft"
 "task","\Microsoft\Windows\UpdateOrchestrator\AC Power Download","C:\Windows\system32\usoclient.exe","Microsoft Windows","all","Windows Update Orchestrator (seen on FG-HV)","2026-12-15","claude-draft"
 "service","Windows Time","C:\Windows\System32\svchost.exe","Microsoft Windows","all","Built-in Windows service (svchost -k LocalService); WSE-V13 re-registers it weekly, cause not investigated","2026-12-15","claude-draft"
+"task","\Microsoft\Windows\UpdateOrchestrator\*","","Microsoft Windows","all","Windows Update Orchestrator tasks (names vary, Windows manages them itself)","2026-12-15","claude-draft"
+"task","\GoogleSystem\GoogleUpdater\*","","Google LLC","all","Google Updater tasks (name contains version and GUID)","2026-12-15","claude-draft"
+"service","*GoogleUpdater*","","Google LLC","all","Google Updater services (name contains version, display name is localised)","2026-12-15","claude-draft"
+"task","\Mozilla\Firefox Default Browser Agent *","","Mozilla Corporation","all","Firefox default browser agent (name has an install hash)","2026-12-15","claude-draft"
+"task","\Mozilla\Firefox Background Update*","","Mozilla Corporation","all","Firefox background updater (name has install hash and user SID)","2026-12-15","claude-draft"

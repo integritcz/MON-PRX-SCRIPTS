@@ -488,10 +488,10 @@ function Get-FileSigner([string]$file) {
 }
 
 function Test-Known($list, [string]$kind, [string]$type, [string]$name, [string]$file) {
-    # Whitelist rule: exact name (case-insensitive); path must equal the registered program when the list gives one; when the list
+    # Whitelist rule: name equal (case-insensitive; a * in the list name matches any text, nothing else is a wildcard); path must equal the registered program when the list gives one; when the list
     # gives a signer the file must carry a valid signature of exactly that signer. A deleted task has no path: judged by name only.
     foreach ($w in $list) {
-        if ($w.type -ne $type -or $w.name -ine $name) { continue }
+        if ($w.type -ne $type -or -not $w.name -or $name -inotmatch ('^' + [regex]::Escape($w.name).Replace('\*', '.*') + '$')) { continue }
         if ($w.scope -and $w.scope -ne 'all' -and $w.scope -ine $env:COMPUTERNAME) { continue }
         if ($kind -eq 'deleted') { return $true }
         if ($w.path) {
