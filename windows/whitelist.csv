@@ -16,3 +16,4 @@
 "service","Kaspersky *","","","all","Kaspersky Endpoint Security services and filters (name starts with Kaspersky)","2026-12-15","claude"
 "task","\Microsoft\Windows\Windows Defender\*","","","all","Windows Defender scheduled tasks (removed when Kaspersky takes over, back after it is removed)","2026-12-15","claude"
 "service","klelam","","Microsoft Windows Early Launch Anti-malware Publisher","all","Kaspersky early-launch anti-malware driver klelam.sys (must carry a valid Microsoft signature)","2026-12-15","claude"
+"service","Microsoft Streaming Service Proxy","","","all","Windows Kernel Streaming driver MSKSSRV.sys (Windows system driver; signed through a catalog, so the file signer shows as missing)","2026-12-15","claude"
