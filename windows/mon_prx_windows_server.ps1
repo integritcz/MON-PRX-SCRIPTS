@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-15 (Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-15 (login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -213,7 +213,7 @@ function Get-LoginStatus {
             $fip = $d['IpAddress']; if ($fip -match '^(-|::1|127\.0\.0\.1)?$') { $fip = '' }
             $ft = $failType[[string]$d['LogonType']]; if (-not $ft) { $ft = 'type ' + $d['LogonType'] }
             $fk = "$fm|$fu|$ft|$fip"
-            if ($fail.ContainsKey($fk)) { $fail[$fk].N++ } else { $fail[$fk] = @{ T = [datetime]($e.TimeCreated.Date.AddHours($e.TimeCreated.Hour).AddMinutes($e.TimeCreated.Minute)); U = $fu; Y = $ft; I = $fip; N = 1 } }
+            if ($fail.ContainsKey($fk)) { $fail[$fk].N++ } else { $fail[$fk] = @{ T = [datetime]($e.TimeCreated.Date.AddHours($e.TimeCreated.Hour).AddMinutes($e.TimeCreated.Minute)); U = $fu; Y = $ft; I = $fip; N = 1; W = $d['WorkstationName']; P = $d['AuthenticationPackageName']; R = $(if ($d['SubStatus'] -and $d['SubStatus'] -ne '0x0') { $d['SubStatus'] } else { $d['Status'] }) } }
             continue
         }
         $user = if ($d['TargetUserName']) { $d['TargetUserName'] } else { $d['AccountName'] }
@@ -237,7 +237,10 @@ function Get-LoginStatus {
         $rows += [pscustomobject]@{ T = $e.TimeCreated; S = ('{0} {1} {2}{3}{4}' -f $t, $what, $user, $(if ($type) { " ($type)" } else { '' }), $(if ($ip) { " from $ip" } else { '' })) }
     }
     foreach ($v in $fail.Values) {
-        $rows += [pscustomobject]@{ T = $v.T; S = ('{0} failed login {1} ({2}){3}{4}' -f $v.T.ToString('MM-dd HH:mm:ss'), $v.U, $v.Y, $(if ($v.I) { " from $($v.I)" } else { '' }), $(if ($v.N -gt 1) { " x$($v.N)" } else { '' })) }
+        $why = @{ '0xc000006a' = 'wrong password'; '0xc0000064' = 'unknown user'; '0xc0000234' = 'account locked'; '0xc0000072' = 'account disabled'; '0xc0000071' = 'password expired'; '0xc0000070' = 'not allowed from this computer'; '0xc000006f' = 'outside allowed hours'; '0xc000015b' = 'logon type not allowed' }[[string]$v.R]
+        $bits = @(); if ($why) { $bits += $why } elseif ($v.R) { $bits += "code $($v.R)" }; if ($v.P) { $bits += $v.P }; if ($v.W -and $v.W -ne '-') { $bits += "computer $($v.W)" }
+        $extra = if ($bits.Count) { ' [' + ($bits -join ', ') + ']' } else { '' }
+        $rows += [pscustomobject]@{ T = $v.T; S = ('{0} failed login {1} ({2}){3}{4}{5}' -f $v.T.ToString('MM-dd HH:mm:ss'), $v.U, $v.Y, $(if ($v.I) { " from $($v.I)" } else { '' }), $(if ($v.N -gt 1) { " x$($v.N)" } else { '' }), $extra) }
     }
     $rows = @($rows | Sort-Object T -Descending | ForEach-Object { $_.S })
 
