@@ -1,0 +1,7 @@
+"type","name","path","signer","scope","reason","added","added_by"
+"task","\TVInstallRestore","C:\Program Files\TeamViewer\RollbackTemp\TeamViewer_.exe","","all","TeamViewer rollback task","2026-12-15","claude-draft"
+"task","\Adobe Acrobat Update Task","C:\Program Files (x86)\Common Files\Adobe\ARM\1.0\AdobeARM.exe","","all","Adobe Acrobat updater","2026-12-15","claude-draft"
+"task","\Dell SupportAssistAgent AutoUpdate","C:\Program Files\Dell\SupportAssistAgent\bin\FrameworkAgents\SupportAssistInstaller.exe","","all","Dell SupportAssist updater","2026-12-15","claude-draft"
+"task","\Microsoft\Windows\PCRPF\PCR Prediction Framework Firmware Update Task","%windir%\system32\rundll32.exe pcrpf.dll","","all","Windows PCR prediction framework","2026-12-15","claude-draft"
+"service","BioNTDrv","C:\Program Files\Dell\SARemediation\plugin\biontdrv_wink.sys","","all","Dell SupportAssist remediation driver","2026-12-15","claude-draft"
+"service","KslD","system32\drivers\wd\KslD.sys","","all","Microsoft Defender driver","2026-12-15","claude-draft"
