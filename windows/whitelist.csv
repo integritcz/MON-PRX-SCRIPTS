@@ -6,3 +6,5 @@
 "service","BioNTDrv","C:\Program Files\Dell\SARemediation\plugin\biontdrv_wink.sys","","all","Dell SupportAssist remediation driver","2026-12-15","claude-draft"
 "service","KslD","system32\drivers\wd\KslD.sys","Microsoft Windows","all","Microsoft Defender driver","2026-12-15","claude-draft"
 "task","\Microsoft\Windows\UpdateOrchestrator\AC Power Download","C:\Windows\system32\usoclient.exe","Microsoft Windows","all","Windows Update Orchestrator (seen on FG-HV)","2026-12-15","claude-draft"
+"task","\MON-PRX-TEST-OK","C:\Windows\System32\cmd.exe","Microsoft Windows","PBX-SRV-FG-HV","TEMPORARY end-to-end test, remove after","2026-12-15","claude-draft"
+"service","MON-PRX-TestSvc-OK","C:\Windows\System32\svchost.exe","Microsoft Windows","PBX-SRV-FG-HV","TEMPORARY end-to-end test, remove after","2026-12-15","claude-draft"
