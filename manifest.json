@@ -30,8 +30,8 @@
     },
     {
       "path": "windows/whitelist.csv",
-      "sha256": "8d330ab93df7f35f4610171614e49ffbae9b84bfdd588e3b2410162f9e6fd825"
+      "sha256": "10b55e443868a4a6157c29d1d3768954b10abd33d28bf18deeb092c6d1092231"
     }
   ],
-  "generated": "2026-12-15T09:36:31Z"
+  "generated": "2026-12-15T09:48:05Z"
 }
