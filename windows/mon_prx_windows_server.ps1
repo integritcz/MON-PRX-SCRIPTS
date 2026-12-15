@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-09 (failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-15 (new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -13,12 +13,18 @@
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
   -Mode audit   : is the scheduled task auditing on (Security events 4698/4699) and is the Task Scheduler log on (106/141);
                   1 = on, 0 = off, -1 = could not be read
+  -Mode newitems: new/deleted scheduled tasks and new services since the last run that are NOT on whitelist.csv (exact name, path and
+                  signer); one text line per unknown event, 'none' when nothing. Keeps a small state file next to the script.
+                  -DryRun = do not change the state (tests); -SinceMin = how far back the first run looks (default 6 minutes).
   -Mode ad      : domain controller only (read-only): state of the GPO list (count, newest change) and of the logon script
                   (NETLOGON files with hash, script settings inside GPOs, accounts with a logon script). Empty on other servers.
 #>
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security', 'ad', 'audit')][string]$Mode,
-    [string]$Ref = ''
+    [Parameter(Mandatory = $true)][ValidateSet('updates', 'tasks', 'time', 'hyperv', 'logins', 'backup', 'shadow', 'security', 'ad', 'audit', 'newitems')][string]$Mode,
+    [string]$Ref = '',
+    [switch]$DryRun,
+    [int]$SinceMin = 6,
+    [string]$Whitelist = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -441,6 +447,153 @@ function Get-AdStatus {
     $r
 }
 
+function Resolve-ExePath([string]$raw) {
+    # Program file of a command line or service image path: quotes, arguments and environment variables handled; relative = under Windows.
+    if (-not $raw) { return '' }
+    $s = [Environment]::ExpandEnvironmentVariables($raw.Trim())
+    $s = $s -replace '^\\\?\?\\', ''
+    if ($s.StartsWith('"')) {
+        $q = $s.IndexOf('"', 1)
+        if ($q -gt 0) { $s = $s.Substring(1, $q - 1) }
+    } else {
+        $m = [regex]::Match($s, '^(.+?\.(?:exe|sys|dll|bat|cmd|ps1|vbs))(?=\s|$)', 'IgnoreCase')
+        if ($m.Success) { $s = $m.Groups[1].Value }
+    }
+    if ($s -and -not [IO.Path]::IsPathRooted($s)) {
+        # Bare program name or path relative to Windows: Windows folder, then System32, then the search path.
+        $found = ''
+        foreach ($base in $env:SystemRoot, (Join-Path $env:SystemRoot 'System32')) {
+            $c = Join-Path $base $s
+            if (-not $found -and (Test-Path -LiteralPath $c)) { $found = $c }
+        }
+        if (-not $found) { $g = Get-Command $s -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1; if ($g) { $found = $g.Source } }
+        if (-not $found) { $found = Join-Path $env:SystemRoot $s }
+        $s = $found
+    }
+    return $s
+}
+
+function Get-FileSigner([string]$file) {
+    $r = [pscustomobject]@{ Status = 'missing'; Signer = '' }
+    if (-not $file -or -not (Test-Path -LiteralPath $file)) { return $r }
+    try {
+        $s = Get-AuthenticodeSignature -LiteralPath $file -ErrorAction Stop
+        $r.Status = [string]$s.Status
+        if ($s.SignerCertificate) {
+            $m = [regex]::Match($s.SignerCertificate.Subject, 'CN=(?:"([^"]+)"|([^,]+))')
+            $r.Signer = if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value.Trim() }
+        }
+    } catch { $r.Status = 'error' }
+    $r
+}
+
+function Test-Known($list, [string]$kind, [string]$type, [string]$name, [string]$file) {
+    # Whitelist rule: exact name (case-insensitive); path must equal the registered program when the list gives one; when the list
+    # gives a signer the file must carry a valid signature of exactly that signer. A deleted task has no path: judged by name only.
+    foreach ($w in $list) {
+        if ($w.type -ne $type -or $w.name -ine $name) { continue }
+        if ($w.scope -and $w.scope -ne 'all' -and $w.scope -ine $env:COMPUTERNAME) { continue }
+        if ($kind -eq 'deleted') { return $true }
+        if ($w.path) {
+            $wp = Resolve-ExePath $w.path
+            if (-not $file -or $wp -ine $file) { continue }
+        }
+        if ($w.signer) {
+            $sg = Get-FileSigner $file
+            if ($sg.Status -ne 'Valid' -or $sg.Signer -ine $w.signer) { continue }
+        }
+        return $true
+    }
+    return $false
+}
+
+function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
+    # New/deleted scheduled tasks (Task Scheduler 106/141, Security 4698/4699) and new services (System 7045) since the last run that are
+    # NOT on the whitelist. Prints one line per unknown event, or 'none'. The last handled record number of each log is kept in a small
+    # state file, so no event is missed or reported twice. -DryRun does not touch the state (for tests).
+    # No list on this server (yet) = one clear error line, never a flood of 'unknown' events.
+    if (-not (Test-Path -LiteralPath $wlPath)) { return 'ERROR whitelist.csv is missing on this server' }
+    $list = @(Import-Csv -LiteralPath $wlPath -Encoding UTF8)
+    $stateFile = Join-Path $PSScriptRoot 'mon_prx_newitems.state'
+    $state = @{}
+    if (Test-Path -LiteralPath $stateFile) {
+        try { $o = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json; foreach ($p in $o.PSObject.Properties) { $state[$p.Name] = [int64]$p.Value } } catch { }
+    }
+    $sources = @(
+        @{ Log = 'Microsoft-Windows-TaskScheduler/Operational'; Ids = '(EventID=106 or EventID=141)'; Prov = '' },
+        @{ Log = 'Security'; Ids = '(EventID=4698 or EventID=4699)'; Prov = '' },
+        @{ Log = 'System'; Ids = '(EventID=7045)'; Prov = "Provider[@Name='Service Control Manager'] and " }
+    )
+    $newState = @{}
+    foreach ($k in $state.Keys) { $newState[$k] = $state[$k] }
+    $known = @{}; $unknown = [ordered]@{}; $errs = @()
+    foreach ($s in $sources) {
+        try {
+            $last = -1
+            if ($state.ContainsKey($s.Log)) { $last = [int64]$state[$s.Log] }
+            $newest = Get-WinEvent -LogName $s.Log -MaxEvents 1 -ErrorAction SilentlyContinue
+            if ($newest -and $last -gt [int64]$newest.RecordId) { $last = -1 }   # log was cleared: start again
+            if ($last -lt 0) {
+                $c = (Get-Date).AddMinutes(-$sinceMin).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.000Z')
+                $cond = "TimeCreated[@SystemTime>='$c']"
+            } else { $cond = "EventRecordID>$last" }
+            $q = '*[System[' + $s.Prov + $s.Ids + ' and ' + $cond + ']]'
+            $ev = @()
+            try { $ev = @(Get-WinEvent -LogName $s.Log -FilterXPath $q -ErrorAction Stop) }
+            catch { if ($_.FullyQualifiedErrorId -notlike '*NoMatchingEventsFound*') { throw } }
+            $ev = @($ev | Sort-Object RecordId)
+            $max = $last
+            if ($last -lt 0 -and $newest) { $max = [int64]$newest.RecordId }
+            foreach ($e in $ev) {
+                if ([int64]$e.RecordId -gt $max) { $max = [int64]$e.RecordId }
+                $d = @{}
+                foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+                $kind = 'created'; $type = 'task'; $name = ''; $user = ''; $file = ''
+                switch ($e.Id) {
+                    106 {
+                        $name = [string]$d['TaskName']; $user = [string]$d['UserContext']
+                        try {
+                            $i = $name.LastIndexOf('\')
+                            $t = Get-ScheduledTask -TaskPath $name.Substring(0, $i + 1) -TaskName $name.Substring($i + 1) -ErrorAction Stop
+                            $file = Resolve-ExePath ([string]@($t.Actions)[0].Execute)
+                        } catch { }
+                    }
+                    141 { $kind = 'deleted'; $name = [string]$d['TaskName']; $user = [string]$d['UserName'] }
+                    4698 {
+                        $name = [string]$d['TaskName']; $user = [string]$d['SubjectUserName']
+                        $m = [regex]::Match([string]$d['TaskContent'], '<Command>(.*?)</Command>')
+                        if ($m.Success) { $file = Resolve-ExePath $m.Groups[1].Value }
+                    }
+                    4699 { $kind = 'deleted'; $name = [string]$d['TaskName']; $user = [string]$d['SubjectUserName'] }
+                    7045 { $type = 'service'; $name = [string]$d['ServiceName']; $user = [string]$d['AccountName']; $file = Resolve-ExePath ([string]$d['ImagePath']) }
+                }
+                if (-not $name) { continue }
+                $key = ($kind + '|' + $type + '|' + $name).ToLower()
+                if (Test-Known $list $kind $type $name $file) { $known[$key] = 1; continue }
+                if ($unknown.Contains($key) -and -not $file) { continue }
+                $line = '{0} {1} {2} {3}' -f $e.TimeCreated.ToString('MM-dd HH:mm'), $kind, $type, $name
+                if ($kind -eq 'created') {
+                    $sg = Get-FileSigner $file
+                    $line += ' | file: ' + $(if ($file) { $file } else { 'unknown' }) + ' | signer: ' + $(if ($sg.Signer) { $sg.Signer } else { 'none' }) + ' (' + $sg.Status + ')'
+                }
+                if ($user) { $line += ' | by: ' + $user }
+                $unknown[$key] = $line
+            }
+            $newState[$s.Log] = $max
+        } catch { $errs += ('ERROR ' + $s.Log + ': ' + $_.Exception.Message) }
+    }
+    if (-not $dry) {
+        try {
+            $tmp = $stateFile + '.new'
+            [IO.File]::WriteAllText($tmp, ($newState | ConvertTo-Json -Compress), (New-Object Text.UTF8Encoding($false)))
+            Move-Item -LiteralPath $tmp -Destination $stateFile -Force
+        } catch { $errs += ('ERROR state file: ' + $_.Exception.Message) }
+    }
+    $out = @($unknown.Keys | Where-Object { -not $known.ContainsKey($_) } | ForEach-Object { $unknown[$_] }) + $errs
+    if ($out.Count -eq 0) { return 'none' }
+    return ($out -join "`n")
+}
+
 function Get-AuditStatus {
     $audit = -1
     $taskLog = -1
@@ -472,4 +625,5 @@ switch ($Mode) {
     'security' { Out-Json (Get-SecurityStatus) }
     'ad'      { Out-Json (Get-AdStatus) }
     'audit'   { Out-Json (Get-AuditStatus) }
+    'newitems' { if (-not $Whitelist) { $Whitelist = Join-Path $PSScriptRoot 'whitelist.csv' }; Get-NewItems $DryRun.IsPresent $SinceMin $Whitelist }
 }
