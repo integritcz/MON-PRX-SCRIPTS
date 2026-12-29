@@ -26,12 +26,12 @@
     },
     {
       "path": "windows/mon_prx_windows_server.ps1",
-      "sha256": "53736358789550538801166bbeb543cc13fd0cc2a5aaf7837d339cbce9112b8b"
+      "sha256": "3557462d690b5bf1ebaff2fab992e04787137ad81d98160dd31b4118546363a7"
     },
     {
       "path": "windows/whitelist.csv",
       "sha256": "702e54a8b7bf1b5dfeccbb59d4bd0e35027d144c1245f92efb663772c85478c5"
     }
   ],
-  "generated": "2026-12-29T07:37:29Z"
+  "generated": "2026-12-29T08:23:44Z"
 }

@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-15 (members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-29 (driver paths that start with \SystemRoot\ are resolved, so their signer is read; members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -455,6 +455,7 @@ function Resolve-ExePath([string]$raw) {
     if (-not $raw) { return '' }
     $s = [Environment]::ExpandEnvironmentVariables($raw.Trim())
     $s = $s -replace '^\\\?\?\\', ''
+    $s = $s -replace '^("?)\\SystemRoot\\', ('$1' + $env:SystemRoot + '\')   # driver paths in event 7045 start with \SystemRoot\
     if ($s.StartsWith('"')) {
         $q = $s.IndexOf('"', 1)
         if ($q -gt 0) { $s = $s.Substring(1, $q - 1) }
