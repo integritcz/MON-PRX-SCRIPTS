@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-29 (driver paths that start with \SystemRoot\ are resolved, so their signer is read; members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-29 (Hyper-V mode also reports the age of the newest checkpoint (newest_days); driver paths that start with \SystemRoot\ are resolved, so their signer is read; members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -149,14 +149,15 @@ function Get-HyperVStatus {
         $vms = @()
     }
     foreach ($v in $vms) {
-        # Checkpoints (snapshots) of this VM: count and age of the oldest one in days (-1 = none).
-        $cnt = 0; $oldest = -1
+        # Checkpoints (snapshots) of this VM: count and age of the oldest and the newest one in days (-1 = none).
+        $cnt = 0; $oldest = -1; $newest = -1
         try {
             $snaps = @(Get-CimAssociatedInstance -InputObject $v -Association Msvm_SnapshotOfVirtualSystem -ErrorAction Stop)
             $cnt = $snaps.Count
             $times = @($snaps | Where-Object { $_.CreationTime } | ForEach-Object { $_.CreationTime })
             if ($times.Count -gt 0) {
                 $oldest = [math]::Round(((Get-Date) - ($times | Sort-Object | Select-Object -First 1)).TotalDays, 1)
+                $newest = [math]::Round(((Get-Date) - ($times | Sort-Object | Select-Object -Last 1)).TotalDays, 1)
             }
         } catch { }
         $list += [ordered]@{
@@ -166,6 +167,7 @@ function Get-HyperVStatus {
             health      = [int]$v.HealthState
             checkpoints = $cnt
             oldest_days = $oldest
+            newest_days = $newest
         }
     }
     , $list
