@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-29 (Hyper-V mode also reports the age of the newest checkpoint (newest_days); driver paths that start with \SystemRoot\ are resolved, so their signer is read; members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-29 (security mode also reads the age of the Kaspersky signatures; Hyper-V mode also reports the age of the newest checkpoint (newest_days); driver paths that start with \SystemRoot\ are resolved, so their signer is read; members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -334,8 +334,26 @@ function Get-ShadowStatus {
     $r
 }
 
+function Get-KasperskySignatureAge {
+    # Date of the Kaspersky databases as stored in the registry by the Kaspersky Security Center Network Agent (read-only),
+    # for example Protection_BasesDate = 29-12-2026 09-30-00. Read as UTC. Returns the age in days, -1 = not found or not readable.
+    $age = -1
+    foreach ($path in @('HKLM:\SOFTWARE\WOW6432Node\KasperskyLab\Components\34\*\*\Statistics\AVState',
+                        'HKLM:\SOFTWARE\KasperskyLab\Components\34\*\*\Statistics\AVState')) {
+        foreach ($k in @(Get-ItemProperty -Path $path -Name Protection_BasesDate -ErrorAction SilentlyContinue)) {
+            $d = [datetime]::MinValue
+            $styles = [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal'
+            if ([datetime]::TryParseExact([string]$k.Protection_BasesDate, 'dd-MM-yyyy HH-mm-ss', [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$d)) {
+                $days = [math]::Max([double]0, [math]::Round(([datetime]::UtcNow - $d).TotalDays, 1))
+                if ($age -lt 0 -or $days -lt $age) { $age = $days }
+            }
+        }
+    }
+    $age
+}
+
 function Get-SecurityStatus {
-    # Antivirus (Microsoft Defender proven; other products by running service only) and Windows Firewall profiles.
+    # Antivirus (Defender and Kaspersky with signature age; other products by running service only) and Windows Firewall profiles.
     $r = [ordered]@{ av_product = 'none'; av_running = 0; realtime = -1; signature_age_days = -1; firewall_off = 0; firewall = ''; error = '' }
     try {
         # Third-party antivirus: detected by its service name.
@@ -359,6 +377,7 @@ function Get-SecurityStatus {
         if ($found.Count -gt 0) {
             $r.av_product = (($found | Select-Object -Unique) -join ', ')
             $r.av_running = [int]$running
+            if ($found -contains 'Kaspersky') { $r.signature_age_days = Get-KasperskySignatureAge }
         } elseif ($mp -and $mp.AMServiceEnabled -and $mp.AntivirusEnabled) {
             $r.av_product = 'Microsoft Defender'
             $r.realtime = [int][bool]$mp.RealTimeProtectionEnabled
