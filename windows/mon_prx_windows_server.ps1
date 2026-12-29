@@ -1,5 +1,5 @@
 <#
-  Script version: 2026-12-15 (login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
+  Script version: 2026-12-15 (members added to security groups are checked against whitelist.csv (type group, name 'member -> group'); login history lists the failure reason, logon method and source computer of failed logins; Kaspersky Endpoint Security recognised by its service name AVP.KES.*; new scheduled tasks/services checked against whitelist.csv, -Mode newitems; earlier: 2026-12-09 failed-login count and history ignore the Remote Desktop Connection Broker knocking on its own server; earlier: scheduled task audit state, Windows Server Backup status, Hyper-V checkpoints, shadow copies, antivirus and firewall, domain controller GPO and logon script)
   MON-PRX-WINDOWS-SERVER agent script for Windows Server (Zabbix agent 2 UserParameters, integrit s.r.o.).
   Runs as the agent service account (LocalSystem). Read-only. PowerShell 5.1+.
   Output: one line of compact JSON (UTF-8).
@@ -13,8 +13,8 @@
                   last 15 minutes with the top source address, distinct remote desktop logins in the last 24 hours
   -Mode audit   : is the scheduled task auditing on (Security events 4698/4699) and is the Task Scheduler log on (106/141);
                   1 = on, 0 = off, -1 = could not be read
-  -Mode newitems: new/deleted scheduled tasks and new services since the last run that are NOT on whitelist.csv (exact name, path and
-                  signer); one text line per unknown event, 'none' when nothing. Keeps a small state file next to the script.
+  -Mode newitems: new/deleted scheduled tasks, new services and members added to security groups since the last run that are NOT on
+                  whitelist.csv (type task/service: exact name, path and signer; type group: name 'member -> group', * matches any text); one text line per unknown event, 'none' when nothing. Keeps a small state file next to the script.
                   -DryRun = do not change the state (tests); -SinceMin = how far back the first run looks (default 6 minutes).
   -Mode ad      : domain controller only (read-only): state of the GPO list (count, newest change) and of the logon script
                   (NETLOGON files with hash, script settings inside GPOs, accounts with a logon script). Empty on other servers.
@@ -523,9 +523,10 @@ function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
         try { $o = Get-Content -LiteralPath $stateFile -Raw | ConvertFrom-Json; foreach ($p in $o.PSObject.Properties) { $state[$p.Name] = [int64]$p.Value } } catch { }
     }
     $sources = @(
-        @{ Log = 'Microsoft-Windows-TaskScheduler/Operational'; Ids = '(EventID=106 or EventID=141)'; Prov = '' },
-        @{ Log = 'Security'; Ids = '(EventID=4698 or EventID=4699)'; Prov = '' },
-        @{ Log = 'System'; Ids = '(EventID=7045)'; Prov = "Provider[@Name='Service Control Manager'] and " }
+        @{ Log = 'Microsoft-Windows-TaskScheduler/Operational'; Key = 'Microsoft-Windows-TaskScheduler/Operational'; Ids = '(EventID=106 or EventID=141)'; Prov = '' },
+        @{ Log = 'Security'; Key = 'Security'; Ids = '(EventID=4698 or EventID=4699)'; Prov = '' },
+        @{ Log = 'System'; Key = 'System'; Ids = '(EventID=7045)'; Prov = "Provider[@Name='Service Control Manager'] and " },
+        @{ Log = 'Security'; Key = 'Security-groups'; Ids = '(EventID=4728 or EventID=4732 or EventID=4756)'; Prov = '' }
     )
     $newState = @{}
     foreach ($k in $state.Keys) { $newState[$k] = $state[$k] }
@@ -533,7 +534,7 @@ function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
     foreach ($s in $sources) {
         try {
             $last = -1
-            if ($state.ContainsKey($s.Log)) { $last = [int64]$state[$s.Log] }
+            if ($state.ContainsKey($s.Key)) { $last = [int64]$state[$s.Key] }
             $newest = Get-WinEvent -LogName $s.Log -MaxEvents 1 -ErrorAction SilentlyContinue
             if ($newest -and $last -gt [int64]$newest.RecordId) { $last = -1 }   # log was cleared: start again
             if ($last -lt 0) {
@@ -551,7 +552,7 @@ function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
                 if ([int64]$e.RecordId -gt $max) { $max = [int64]$e.RecordId }
                 $d = @{}
                 foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
-                $kind = 'created'; $type = 'task'; $name = ''; $user = ''; $file = ''
+                $kind = 'created'; $type = 'task'; $name = ''; $user = ''; $file = ''; $disp = ''
                 switch ($e.Id) {
                     106 {
                         $name = [string]$d['TaskName']; $user = [string]$d['UserContext']
@@ -569,12 +570,23 @@ function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
                     }
                     4699 { $kind = 'deleted'; $name = [string]$d['TaskName']; $user = [string]$d['SubjectUserName'] }
                     7045 { $type = 'service'; $name = [string]$d['ServiceName']; $user = [string]$d['AccountName']; $file = Resolve-ExePath ([string]$d['ImagePath']) }
+                    { $_ -in 4728, 4732, 4756 } {
+                        # Member added to a security group: whitelist name is 'member -> group' (a * matches any text)
+                        $kind = 'added'; $type = 'group'
+                        $mem = [string]$d['MemberSid']
+                        try { $mem = ([Security.Principal.SecurityIdentifier]$mem).Translate([Security.Principal.NTAccount]).Value } catch {
+                            if ($d['MemberName'] -and $d['MemberName'] -ne '-') { $mem = [string]$d['MemberName'] }
+                        }
+                        $grp = [string]$d['TargetUserName']
+                        if ($mem -and $grp) { $name = $mem + ' -> ' + $grp; $disp = $mem + ' added to ' + $grp }
+                        $user = [string]$d['SubjectUserName']
+                    }
                 }
                 if (-not $name) { continue }
                 $key = ($kind + '|' + $type + '|' + $name).ToLower()
                 if (Test-Known $list $kind $type $name $file) { $known[$key] = 1; continue }
                 if ($unknown.Contains($key) -and -not $file) { continue }
-                $line = '{0} {1} {2} {3}' -f $e.TimeCreated.ToString('MM-dd HH:mm'), $kind, $type, $name
+                $line = if ($type -eq 'group') { '{0} member added to a group: {1}' -f $e.TimeCreated.ToString('MM-dd HH:mm'), $disp } else { '{0} {1} {2} {3}' -f $e.TimeCreated.ToString('MM-dd HH:mm'), $kind, $type, $name }
                 if ($kind -eq 'created') {
                     $sg = Get-FileSigner $file
                     $line += ' | file: ' + $(if ($file) { $file } else { 'unknown' }) + ' | signer: ' + $(if ($sg.Signer) { $sg.Signer } else { 'none' }) + ' (' + $sg.Status + ')'
@@ -582,8 +594,8 @@ function Get-NewItems([bool]$dry, [int]$sinceMin, [string]$wlPath) {
                 if ($user) { $line += ' | by: ' + $user }
                 $unknown[$key] = $line
             }
-            $newState[$s.Log] = $max
-        } catch { $errs += ('ERROR ' + $s.Log + ': ' + $_.Exception.Message) }
+            $newState[$s.Key] = $max
+        } catch { $errs += ('ERROR ' + $s.Key + ': ' + $_.Exception.Message) }
     }
     if (-not $dry) {
         try {
